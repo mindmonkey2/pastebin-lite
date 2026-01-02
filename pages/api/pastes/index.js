@@ -1,5 +1,5 @@
 // pages/api/pastes/index.js
-import { kv } from '@vercel/kv';
+import { createClient } from 'redis';
 import { nanoid } from 'nanoid';
 import { getCurrentTime } from '../../../lib/time';
 
@@ -23,33 +23,39 @@ export default async function handler(req, res) {
         return res.status(400).json({ error: 'max_views must be an integer >= 1' });
     }
 
-    // Generate unique ID
-    const id = nanoid(10);
-    const currentTime = getCurrentTime(req);
+    const client = createClient({ url: process.env.REDIS_URL });
 
-    // Calculate expiration timestamp
-    const expiresAt = ttl_seconds ? currentTime + (ttl_seconds * 1000) : null;
+    try {
+        await client.connect();
 
-    // Store paste in KV
-    const paste = {
-        content,
-        expiresAt,
-        maxViews: max_views || null,
-        viewCount: 0,
-        createdAt: currentTime
-    };
+        const id = nanoid(10);
+        const currentTime = getCurrentTime(req);
+        const expiresAt = ttl_seconds ? currentTime + (ttl_seconds * 1000) : null;
 
-    await kv.set(`paste:${id}`, JSON.stringify(paste));
+        const paste = {
+            content,
+            expiresAt,
+            maxViews: max_views || null,
+            viewCount: 0,
+            createdAt: currentTime
+        };
 
-    // Set TTL on the key itself if applicable
-    if (ttl_seconds) {
-        await kv.expire(`paste:${id}`, ttl_seconds);
+        await client.set(`paste:${id}`, JSON.stringify(paste));
+
+        if (ttl_seconds) {
+            await client.expire(`paste:${id}`, ttl_seconds);
+        }
+
+        await client.disconnect();
+
+        const baseUrl = `https://${req.headers.host}` || 'http://localhost:3000';
+
+        return res.status(200).json({
+            id,
+            url: `${baseUrl}/p/${id}`
+        });
+    } catch (error) {
+        try { await client.disconnect(); } catch {}
+        return res.status(500).json({ error: 'Internal server error' });
     }
-
-    const baseUrl = `https://${req.headers.host}` || 'http://localhost:3000';
-
-    return res.status(200).json({
-        id,
-        url: `${baseUrl}/p/${id}`
-    });
 }

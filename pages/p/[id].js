@@ -1,5 +1,5 @@
 // pages/p/[id].js
-import { kv } from '@vercel/kv';
+import { createClient } from 'redis';
 import { getCurrentTime, isExpired } from '../../lib/time';
 
 export default function ViewPaste({ paste, error }) {
@@ -36,30 +36,38 @@ export default function ViewPaste({ paste, error }) {
 export async function getServerSideProps({ params, req, res }) {
     const { id } = params;
     const currentTime = getCurrentTime(req);
+    const client = createClient({ url: process.env.REDIS_URL });
 
     try {
-        const pasteData = await kv.get(`paste:${id}`);
+        await client.connect();
+
+        const pasteData = await client.get(`paste:${id}`);
 
         if (!pasteData) {
+            await client.disconnect();
             res.statusCode = 404;
             return { props: { error: 'Paste not found' } };
         }
 
-        const paste = typeof pasteData === 'string' ? JSON.parse(pasteData) : pasteData;
+        const paste = JSON.parse(pasteData);
 
         // Check time-based expiry
         if (isExpired(paste.expiresAt, currentTime)) {
-            await kv.del(`paste:${id}`);
+            await client.del(`paste:${id}`);
+            await client.disconnect();
             res.statusCode = 404;
             return { props: { error: 'Paste expired' } };
         }
 
         // Check view-based expiry (HTML view doesn't count as a view)
         if (paste.maxViews !== null && paste.viewCount >= paste.maxViews) {
-            await kv.del(`paste:${id}`);
+            await client.del(`paste:${id}`);
+            await client.disconnect();
             res.statusCode = 404;
             return { props: { error: 'Paste expired (max views reached)' } };
         }
+
+        await client.disconnect();
 
         const remainingViews = paste.maxViews !== null
         ? Math.max(0, paste.maxViews - paste.viewCount)
@@ -74,6 +82,7 @@ export async function getServerSideProps({ params, req, res }) {
             }
         };
     } catch (error) {
+        try { await client.disconnect(); } catch {}
         res.statusCode = 404;
         return { props: { error: 'Error retrieving paste' } };
     }
